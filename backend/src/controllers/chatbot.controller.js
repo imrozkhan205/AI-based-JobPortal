@@ -132,9 +132,9 @@ async function extractDocumentText(file) {
   }
 }
 
-async function generateAnswerWithOpenAI({ message, topicCategory, docText }) {
-  const GROQ_API_KEY = process.env.GROQ_API_KEY || "";
-  if (!GROQ_API_KEY) {
+async function generateAnswerWithGemini({ message, topicCategory, docText }) {
+  const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
+  if (!GEMINI_API_KEY) {
     return null;
   }
 
@@ -146,55 +146,62 @@ async function generateAnswerWithOpenAI({ message, topicCategory, docText }) {
   const contextSnippet =
     docText && docText.length > 2000 ? docText.slice(0, 2000) : docText;
 
-  const messages = [
-    { role: "system", content: systemPrompt },
+  const systemInstructionParts = [
+    systemPrompt,
     topicCategory
-      ? {
-          role: "system",
-          content: `User's question has been classified as: ${topicCategory}. Answer with that context in mind.`,
-        }
+      ? `User's question has been classified as: ${topicCategory}. Answer with that context in mind.`
       : null,
     contextSnippet
-      ? {
-          role: "system",
-          content:
-            "The user has shared the following document content. Use it only if it is relevant to their question:\n\n" +
-            contextSnippet,
-        }
+      ? "The user has shared the following document content. Use it only if it is relevant to their question:\n\n" +
+        contextSnippet
       : null,
-    { role: "user", content: message },
   ].filter(Boolean);
 
+  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+
   try {
-    const GROQ_API_KEY = process.env.GROQ_API_KEY || "";
+    const response = await axios.post(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model
+      )}:generateContent`,
+      {
+        systemInstruction: {
+          parts: [{ text: systemInstructionParts.join("\n\n") }],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: message }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: 1024,
+        },
+      },
+      {
+        headers: {
+          "x-goog-api-key": GEMINI_API_KEY,
+          "Content-Type": "application/json",
+        },
+        timeout: 30000,
+      }
+    );
 
-const response = await axios.post(
-  "https://api.groq.com/openai/v1/chat/completions",
-  {
-    model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
-    messages,
-    temperature: 0.4,
-    max_tokens: 600,
-  },
-  {
-    headers: {
-      Authorization: `Bearer ${GROQ_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    timeout: 30000,
-  }
-);
-
-    const choice = response.data.choices?.[0];
-    const content = choice?.message?.content?.trim();
+    const parts = response.data?.candidates?.[0]?.content?.parts || [];
+    const content = parts
+      .filter((part) => !part?.thought && typeof part?.text === "string")
+      .map((part) => part.text)
+      .join("")
+      .trim();
     return content || null;
   } catch (error) {
-  console.error("❌ Error calling Groq for chatbot:", error.message);
-  if (error.response?.data) {
-    console.error("❌ Groq error response:", error.response.data);
+    console.error("❌ Error calling Gemini for chatbot:", error.message);
+    if (error.response?.data) {
+      console.error("❌ Gemini error response:", error.response.data);
+    }
+    return null;
   }
-  return null;
-}
 }
 
 function generateFallbackAnswer({ message, topicCategory, docText }) {
@@ -329,7 +336,7 @@ export const askChatbot = async (req, res) => {
       documentText = await extractDocumentText(file);
     }
 
-    let answer = await generateAnswerWithOpenAI({
+    let answer = await generateAnswerWithGemini({
       message,
       topicCategory,
       docText: documentText,
